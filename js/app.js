@@ -33,7 +33,44 @@ let audioChunks = [];
 let isRecording = false;
 let wakeLock = null;
 let showAddProblem = false;
+let selectedProblemId = null;
 let toastTimer = null;
+
+function getCertProblemsIndexed(certId) {
+  return state.problems
+    .filter((p) => p.certId === certId)
+    .map((p, idx) => ({ problem: p, num: idx + 1 }));
+}
+
+function findProblemById(problemId) {
+  const cert = getActiveCert();
+  return getCertProblemsIndexed(cert.id).find((x) => x.problem.id === problemId) || null;
+}
+
+function findProblemByNumberInText(text) {
+  const m = String(text).match(/#?\s*(\d+)\s*(번|번\s*문제)?/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!num) return null;
+  const cert = getActiveCert();
+  return getCertProblemsIndexed(cert.id).find((x) => x.num === num) || null;
+}
+
+function updateAiContextBar() {
+  const bar = el('aiContextBar');
+  const txt = el('aiContextText');
+  if (!bar || !txt) return;
+  const hit = selectedProblemId ? findProblemById(selectedProblemId) : null;
+  if (!hit) {
+    bar.classList.add('hidden');
+    return;
+  }
+  const shortQ = hit.problem.question.length > 22
+    ? `${hit.problem.question.slice(0, 22)}…`
+    : hit.problem.question;
+  txt.textContent = `#${hit.num} 연결됨 · ${shortQ}`;
+  bar.classList.remove('hidden');
+}
 
 async function requestWakeLock() {
   if (!('wakeLock' in navigator)) return;
@@ -416,8 +453,8 @@ function renderStudy() {
 
 function renderProblems() {
   const cert = getActiveCert();
-  const all = state.problems.filter((p) => p.certId === cert.id);
-  const filtered = problemFilter === 'all' ? all : all.filter((p) => p.status === problemFilter);
+  const indexed = getCertProblemsIndexed(cert.id);
+  const filtered = problemFilter === 'all' ? indexed : indexed.filter((x) => x.problem.status === problemFilter);
 
   const filterHtml = [
     { id: 'all', label: '전체' },
@@ -426,7 +463,7 @@ function renderProblems() {
     <button class="chip-btn ${problemFilter === f.id ? 'accent' : ''}" data-filter="${f.id}" type="button">${f.label}</button>
   `).join('');
 
-  const listHtml = filtered.map((p) => {
+  const listHtml = filtered.map(({ problem: p, num }) => {
     const cluster = state.clusters.find((c) => c.id === p.clusterId);
     const revealed = revealedIds.has(p.id);
     const strip = STATUS_DEFS.map((s) => `
@@ -437,11 +474,15 @@ function renderProblems() {
     return `
       <article class="card">
         <div class="kpi-row">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="prob-num">#${num}</span>
             <span class="tag">${p.type === 'essay' ? '서술형' : '객관식'}</span>
             ${cluster ? `<span class="tag accent">${escapeHtml(cluster.title)}</span>` : ''}
           </div>
-          <button class="chip-btn" data-toggle-ans="${p.id}" type="button">${revealed ? '해설 접기' : '답 · 해설 보기'}</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="chip-btn accent" data-ask-pid="${p.id}" type="button">✦ AI 질문</button>
+            <button class="chip-btn" data-toggle-ans="${p.id}" type="button">${revealed ? '해설 접기' : '답 · 해설 보기'}</button>
+          </div>
         </div>
         <p style="margin:10px 0 6px;line-height:1.5;font-weight:600;">${escapeHtml(p.question)}</p>
         ${p.choices.length ? `<div class="card-muted">${p.choices.map((c, i) => `${i + 1}. ${escapeHtml(c)}`).join(' · ')}</div>` : ''}
@@ -733,6 +774,14 @@ function bindViewEvents() {
     });
   });
 
+  document.querySelectorAll('[data-ask-pid]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedProblemId = btn.dataset.askPid;
+      openAiDrawer();
+      el('aiInput')?.focus();
+    });
+  });
+
   document.querySelectorAll('[data-use-cert]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.activeCertId = btn.dataset.useCert;
@@ -797,10 +846,29 @@ function bindViewEvents() {
 function openAiDrawer() {
   el('aiBackdrop').classList.remove('hidden');
   el('aiDrawer').classList.remove('hidden');
+  updateAiContextBar();
   const box = el('aiMessages');
   if (!box.children.length) {
-    appendAiMsg('ai', '안녕하세요! 옆에 대기 중인 AI 선생님입니다.\n공부하다 "왜 그러지?" 싶은 게 있으면 언제든 물어보세요.');
+    appendAiMsg('ai', '안녕하세요! 옆에 대기 중인 AI 선생님입니다.\n문제 카드의 [✦ AI 질문]을 누르거나 "1번 왜 그래?"처럼 번호를 적으면 바로 해당 문제에 맞춰 답해드려요!');
   }
+}
+
+async function sendAiQuestion(rawText) {
+  const q = rawText.trim();
+  if (!q) return;
+  const hitByText = findProblemByNumberInText(q);
+  if (hitByText) {
+    selectedProblemId = hitByText.problem.id;
+    updateAiContextBar();
+  }
+  const hit = selectedProblemId ? findProblemById(selectedProblemId) : null;
+  appendAiMsg('user', hit ? `[#${hit.num}] ${q}` : q);
+  const reply = await askTeacher(q, {
+    certName: getActiveCert().name,
+    problem: hit ? hit.problem : null,
+    problemNumber: hit ? hit.num : null
+  });
+  appendAiMsg('ai', reply);
 }
 
 function closeAiDrawer() {
@@ -821,15 +889,22 @@ el('openAiBtnMobile').addEventListener('click', openAiDrawer);
 el('closeAiBtn').addEventListener('click', closeAiDrawer);
 el('aiBackdrop').addEventListener('click', closeAiDrawer);
 
+el('aiContextClear').addEventListener('click', () => {
+  selectedProblemId = null;
+  updateAiContextBar();
+});
+
+document.querySelectorAll('[data-quick-ask]').forEach((btn) => {
+  btn.addEventListener('click', () => sendAiQuestion(btn.dataset.quickAsk));
+});
+
 el('aiForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = el('aiInput');
   const q = input.value.trim();
   if (!q) return;
   input.value = '';
-  appendAiMsg('user', q);
-  const reply = await askTeacher(q, { certName: getActiveCert().name });
-  appendAiMsg('ai', reply);
+  await sendAiQuestion(q);
 });
 
 el('miniBarReturn').addEventListener('click', () => switchTab('study'));

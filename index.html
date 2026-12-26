@@ -72,13 +72,23 @@
     <div class="drawer-head">
       <div>
         <div class="drawer-title">✦ AI 선생님</div>
-        <div class="drawer-sub">로컬 시뮬레이션 모드 · 오더 2번으로 API 연결 예정</div>
+        <div class="drawer-sub" id="aiDrawerSub">문제 번호(#1)로 바로 물어보거나 카드를 눌러 연결하세요</div>
       </div>
       <button class="icon-btn" id="closeAiBtn" type="button" aria-label="닫기">✕</button>
     </div>
+    <div class="ai-context-bar hidden" id="aiContextBar">
+      <span id="aiContextText">#1 연결됨</span>
+      <button class="chip-btn" id="aiContextClear" type="button">해제</button>
+    </div>
+    <div class="ai-quick-row" id="aiQuickRow">
+      <button class="chip-btn" data-quick-ask="쉽게 설명해줘" type="button">쉽게 설명</button>
+      <button class="chip-btn" data-quick-ask="왜 이게 답이야?" type="button">왜 답이야?</button>
+      <button class="chip-btn" data-quick-ask="암기 팁이나 두문자 만들어줘" type="button">암기 팁</button>
+      <button class="chip-btn" data-quick-ask="비슷한 유형과 차이점 비교해줘" type="button">유형 비교</button>
+    </div>
     <div class="ai-messages" id="aiMessages"></div>
     <form class="ai-form" id="aiForm">
-      <input type="text" id="aiInput" placeholder="왜 그러지? / 쉽게 설명해줘 / 암기 팁…" autocomplete="off" />
+      <input type="text" id="aiInput" placeholder="예: 1번 왜 그래? / 쉽게 설명해줘" autocomplete="off" />
       <button class="btn primary" type="submit">질문</button>
     </form>
   </aside>

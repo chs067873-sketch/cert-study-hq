@@ -53,7 +53,20 @@ export async function askTeacher(prompt, context = {}) {
   if (!q) return '궁금한 점을 편하게 적어주세요!';
 
   const certName = context.certName || '현재 자격증';
+  const prob = context.problem || null;
+  const probNum = context.problemNumber || null;
   const { apiKey } = getAiConfig();
+
+  const probContextText = prob
+    ? [
+        `[참고 문제 #${probNum}] (${prob.type === 'essay' ? '서술형/실기' : '객관식'}, 현재 표시: ${prob.status})`,
+        `문제: ${prob.question}`,
+        prob.choices?.length ? `선지: ${prob.choices.map((c, i) => `${i + 1}. ${c}`).join(' / ')}` : '',
+        prob.answer ? `정답/모범답안: ${prob.answer}` : '',
+        prob.keywords?.length ? `키워드: ${prob.keywords.join(', ')}` : '',
+        prob.explanation ? `기존 해설: ${prob.explanation}` : ''
+      ].filter(Boolean).join('\n')
+    : '';
 
   if (apiKey) {
     try {
@@ -62,11 +75,24 @@ export async function askTeacher(prompt, context = {}) {
 1) 어려운 용어를 쉬운 비유로 풀어서 이해시킨다.
 2) "왜 그러지?" 질문에는 원리 → 헷갈리는 비교 포인트 → 암기 팁(키워드/두문자) 순서로 간결하게 답한다.
 3) 한국어로 군더더기 없이 깔끔하게 답한다.`;
-      const reply = await callGemini(q, sys);
+      const fullPrompt = probContextText ? `${probContextText}\n\n[질문]\n${q}` : q;
+      const reply = await callGemini(fullPrompt, sys);
       if (reply) return reply;
     } catch (err) {
       return `AI 연결에 문제가 생겼어요:\n${err.message}\n\n[자격증 탭 → AI 선생님 설정]에서 API 키를 확인해 주세요.`;
     }
+  }
+
+  if (prob) {
+    return [
+      `[${certName} · #${probNum} AI 선생님 (데모 모드)]`,
+      `질문: "${q}"`,
+      '',
+      `핵심 키워드: ${(prob.keywords || []).join(', ') || '-'}`,
+      prob.explanation ? `포인트: ${prob.explanation}` : '',
+      '',
+      '※ [자격증 탭]에 Gemini API 키를 넣으면 #${probNum} 문맥을 읽어 훨씬 쉽게 풀어서 답해드려요!'.replace('${probNum}', String(probNum))
+    ].filter(Boolean).join('\n');
   }
 
   if (/왜|이유|헷갈/.test(q)) {
@@ -75,7 +101,7 @@ export async function askTeacher(prompt, context = {}) {
       `"${q}" 처럼 막힌 포인트를 아주 잘 잡으셨어요.`,
       '',
       '1) 원리부터: 핵심 개념 1개와 예외 조건 1개를 짝지어 보세요.',
-      '2) 기억 팁: [자격증 탭]에 Gemini API 키를 넣으면 지금 바로 진짜 AI 선생님이 맞춤 해설을 해줍니다!'
+      '2) 기억 팁: 문제 카드의 [✦ AI 질문]을 누르거나 "1번 왜 그래?"처럼 번호를 적으면 바로 해당 문제에 맞춰 답해드려요!'
     ].join('\n');
   }
 
