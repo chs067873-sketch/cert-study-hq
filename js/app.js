@@ -9,7 +9,7 @@ import {
   formatMinutes,
   uid
 } from './store.js';
-import { askTeacher, summarizeSessionEvents } from './ai-adapter.js';
+import { askTeacher, summarizeSessionEvents, getAiConfig, saveAiConfig } from './ai-adapter.js';
 
 const TABS = [
   { id: 'home', label: '홈', icon: '🏠' },
@@ -31,7 +31,25 @@ let sessionTick = null;
 let mediaRecorder = null;
 let audioChunks = [];
 let isRecording = false;
+let wakeLock = null;
+let showAddProblem = false;
 let toastTimer = null;
+
+async function requestWakeLock() {
+  if (!('wakeLock' in navigator)) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } catch {
+    wakeLock = null;
+  }
+}
+
+async function releaseWakeLock() {
+  if (!wakeLock) return;
+  try { await wakeLock.release(); } catch {}
+  wakeLock = null;
+}
 
 const el = (id) => document.getElementById(id);
 
@@ -119,7 +137,8 @@ function startStudySession(modeId = 'book') {
     if (clock) clock.textContent = formatDuration(elapsed);
     updateMiniBar();
   }, 1000);
-  showToast('공부하기 세션 시작! 다른 탭 가도 유지됩니다.');
+  showToast('공부하기 세션 시작! 화면 꺼짐 방지 활성화');
+  requestWakeLock();
   renderAll();
 }
 
@@ -157,6 +176,7 @@ async function stopStudySession() {
   clearInterval(sessionTick);
   sessionTick = null;
   activeSession = null;
+  await releaseWakeLock();
   persist();
   showToast('세션 저장 완료! 요약/궁금증이 노트에 담겼어요.');
   renderAll();
@@ -191,8 +211,10 @@ async function toggleRecording() {
     mediaRecorder = new MediaRecorder(stream);
     mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
     mediaRecorder.onstop = () => {
-      const sizeKb = Math.round(new Blob(audioChunks).size / 1024);
-      addSessionEvent('audio', `셀프 녹음 저장 (${sizeKb} KB)`);
+      const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      const sizeKb = Math.round(blob.size / 1024);
+      const audioUrl = URL.createObjectURL(blob);
+      addSessionEvent('audio', `셀프 녹음 저장 (${sizeKb} KB)`, { audioUrl });
       stream.getTracks().forEach((tr) => tr.stop());
     };
     mediaRecorder.start();
@@ -343,7 +365,14 @@ function renderStudy() {
         const icon = ev.type === 'audio' ? '🎙' : ev.type === 'photo' ? '📷' : ev.type === 'problem' ? '🧩' : '✎';
         const d = new Date(ev.at);
         const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-        return `<div class="tl-item"><span class="tl-time">${hm}</span><span>${icon} ${escapeHtml(ev.text)}</span></div>`;
+        return `
+          <div class="tl-item" style="flex-direction:column;gap:6px;">
+            <div style="display:flex;gap:10px;">
+              <span class="tl-time">${hm}</span>
+              <span>${icon} ${escapeHtml(ev.text)}</span>
+            </div>
+            ${ev.meta?.audioUrl ? `<audio controls src="${ev.meta.audioUrl}" style="width:100%;height:34px;"></audio>` : ''}
+          </div>`;
       }).join('')
     : '<div class="card-muted">세션을 시작하고 녹음 · 사진 · 메모를 남기면 시간순으로 여기에 쌓입니다.</div>';
 
@@ -428,14 +457,53 @@ function renderProblems() {
     `;
   }).join('') || '<div class="card card-muted">해당 상태의 문제가 없습니다.</div>';
 
+  const certClusters = state.clusters.filter((c) => c.certId === cert.id);
+  const addFormHtml = showAddProblem ? `
+    <section class="card">
+      <h2 class="card-title">새 문제 추가</h2>
+      <form id="addProblemForm" class="stack">
+        <div class="grid-2">
+          <div class="field">
+            <select id="newProbType">
+              <option value="mcq">객관식</option>
+              <option value="essay">서술형 / 실기</option>
+            </select>
+          </div>
+          <div class="field">
+            <select id="newProbStatus">
+              ${STATUS_DEFS.map((s) => `<option value="${s.code}">${s.code} (${s.label})</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="field"><textarea id="newProbQuestion" rows="2" placeholder="문제 내용을 입력하세요" required></textarea></div>
+        <div class="field"><input id="newProbAnswer" placeholder="정답 또는 핵심 모범답안" /></div>
+        <div class="field"><input id="newProbKeywords" placeholder="핵심 키워드 (쉼표로 구분, 예: 상호배제, 비선점)" /></div>
+        <div class="field"><input id="newProbCluster" list="clusterOptions" placeholder="유사 유형 묶음 이름 (선택, 없으면 새로 생성)" />
+          <datalist id="clusterOptions">
+            ${certClusters.map((c) => `<option value="${escapeHtml(c.title)}"></option>`).join('')}
+          </datalist>
+        </div>
+        <div class="field"><textarea id="newProbExplanation" rows="2" placeholder="쉽게 이해되는 해설 / 암기 팁"></textarea></div>
+        <div class="action-bar">
+          <button class="btn primary" type="submit">문제 저장</button>
+          <button class="btn" id="cancelAddProblem" type="button">취소</button>
+        </div>
+      </form>
+    </section>
+  ` : '';
+
   return `
     <div class="page-head">
       <div>
         <h1 class="page-title">문제·유형</h1>
         <p class="page-sub">기호를 한 번만 눌러 상태를 전환하세요 (V → □ 이해함 → O)</p>
       </div>
-      <div class="filter-row">${filterHtml}</div>
+      <div class="filter-row">
+        <button class="chip-btn accent" id="toggleAddProblemBtn" type="button">${showAddProblem ? '닫기' : '+ 문제 추가'}</button>
+        ${filterHtml}
+      </div>
     </div>
+    ${addFormHtml}
     <div class="stack">${listHtml}</div>
   `;
 }
@@ -482,6 +550,7 @@ function renderNotes() {
 }
 
 function renderCerts() {
+  const aiCfg = getAiConfig();
   const list = state.certifications.map((c) => `
     <div class="card kpi-row">
       <div>
@@ -497,7 +566,7 @@ function renderCerts() {
   return `
     <div class="page-head">
       <div>
-        <h1 class="page-title">자격증</h1>
+        <h1 class="page-title">자격증 · 설정</h1>
         <p class="page-sub">각 자격증 공간을 분리해서 관리합니다 (추후 지인 계정 분리 확장)</p>
       </div>
     </div>
@@ -511,6 +580,31 @@ function renderCerts() {
         <div class="field"><input id="newCertDate" type="date" /></div>
         <div><button class="btn primary" type="submit">자격증 추가</button></div>
       </form>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">✦ AI 선생님 연결 (Gemini API)</h2>
+      <p class="card-muted" style="margin:0 0 10px;">키는 내 기기 브라우저에만 저장되며 GitHub에는 절대 올라가지 않습니다.</p>
+      <form id="aiConfigForm" class="stack">
+        <div class="field"><input id="aiApiKeyInput" type="password" value="${escapeHtml(aiCfg.apiKey)}" placeholder="Gemini API Key (비워두면 데모 모드)" /></div>
+        <div class="field"><input id="aiModelInput" value="${escapeHtml(aiCfg.model)}" placeholder="gemini-2.5-flash" /></div>
+        <div class="action-bar">
+          <button class="btn primary" type="submit">AI 설정 저장</button>
+          <span class="tag ${aiCfg.apiKey ? 'box' : ''}">${aiCfg.apiKey ? '실제 AI 연결됨' : '데모 모드'}</span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">데이터 백업 · 복원 (기기 이동용)</h2>
+      <p class="card-muted" style="margin:0 0 10px;">Supabase 동기화 전까지 JSON 파일로 폰 · 아이패드 · PC 간에 옮길 수 있어요.</p>
+      <div class="action-bar">
+        <button class="btn" id="exportDataBtn" type="button">백업 다운로드 (JSON)</button>
+        <label class="btn" style="display:inline-flex;align-items:center;">
+          백업 불러오기
+          <input type="file" accept="application/json" id="importDataInput" class="hidden" />
+        </label>
+      </div>
     </section>
   `;
 }
@@ -578,6 +672,54 @@ function bindViewEvents() {
     });
   });
 
+  el('toggleAddProblemBtn')?.addEventListener('click', () => {
+    showAddProblem = !showAddProblem;
+    renderContent();
+  });
+  el('cancelAddProblem')?.addEventListener('click', () => {
+    showAddProblem = false;
+    renderContent();
+  });
+  el('addProblemForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const cert = getActiveCert();
+    const question = el('newProbQuestion').value.trim();
+    if (!question) return;
+    const type = el('newProbType').value;
+    const status = el('newProbStatus').value;
+    const answer = el('newProbAnswer').value.trim();
+    const explanation = el('newProbExplanation').value.trim();
+    const keywords = el('newProbKeywords').value.split(',').map((k) => k.trim()).filter(Boolean);
+    const clusterTitle = el('newProbCluster').value.trim();
+    let clusterId = '';
+    if (clusterTitle) {
+      let existing = state.clusters.find((c) => c.certId === cert.id && c.title === clusterTitle);
+      if (!existing) {
+        existing = { id: uid('cl'), certId: cert.id, title: clusterTitle, summary: '' };
+        state.clusters.push(existing);
+      }
+      clusterId = existing.id;
+    }
+    state.problems.unshift({
+      id: uid('p'),
+      certId: cert.id,
+      type,
+      clusterId,
+      question,
+      choices: [],
+      answer,
+      keywords,
+      explanation,
+      status,
+      history: [{ status, at: Date.now() }],
+      nextReviewAt: getNextReviewAt(status)
+    });
+    showAddProblem = false;
+    persist();
+    showToast('새 문제가 추가됐어요!');
+    renderAll();
+  });
+
   document.querySelectorAll('[data-pid][data-code]').forEach((btn) => {
     btn.addEventListener('click', () => setProblemStatus(btn.dataset.pid, btn.dataset.code));
   });
@@ -610,6 +752,44 @@ function bindViewEvents() {
     persist();
     showToast(`${name} 등록 완료!`);
     renderAll();
+  });
+
+  el('aiConfigForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveAiConfig({
+      apiKey: el('aiApiKeyInput').value,
+      model: el('aiModelInput').value
+    });
+    showToast('AI 선생님 설정을 저장했습니다.');
+    renderContent();
+  });
+
+  el('exportDataBtn')?.addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `certstudy-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    showToast('백업 JSON 다운로드 완료!');
+  });
+
+  el('importDataInput')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (!parsed || !Array.isArray(parsed.certifications)) throw new Error('Invalid');
+        state = parsed;
+        persist();
+        showToast('백업 데이터를 복원했습니다!');
+        renderAll();
+      } catch {
+        showToast('올바른 CertStudy 백업 JSON 파일이 아닙니다.');
+      }
+    };
+    reader.readAsText(file);
   });
 }
 

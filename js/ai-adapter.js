@@ -1,29 +1,90 @@
-// AI 선생님 어댑터 (오더 2번에서 Gemini / OpenAI API 호출로 교체할 경계)
-// UI/app.js 는 항상 이 함수들만 호출합니다.
+// AI 선생님 어댑터
+// 1) 설정(자격증 탭)에 Gemini API 키를 넣으면 브라우저에서 직접 Gemini REST API를 호출합니다.
+//    (키는 내 기기 localStorage에만 저장되며 GitHub 저장소에는 절대 포함되지 않습니다.)
+// 2) 키가 없으면 로컬 데모 모드로 동작합니다.
+
+const AI_KEY_STORAGE = 'certstudy_hq_gemini_key';
+const AI_MODEL_STORAGE = 'certstudy_hq_gemini_model';
+const DEFAULT_MODEL = 'gemini-2.5-flash';
+
+export function getAiConfig() {
+  return {
+    apiKey: localStorage.getItem(AI_KEY_STORAGE) || '',
+    model: localStorage.getItem(AI_MODEL_STORAGE) || DEFAULT_MODEL
+  };
+}
+
+export function saveAiConfig({ apiKey, model }) {
+  const cleanKey = (apiKey || '').trim();
+  const cleanModel = (model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  if (cleanKey) localStorage.setItem(AI_KEY_STORAGE, cleanKey);
+  else localStorage.removeItem(AI_KEY_STORAGE);
+  localStorage.setItem(AI_MODEL_STORAGE, cleanModel);
+}
+
+async function callGemini(promptText, systemInstruction) {
+  const { apiKey, model } = getAiConfig();
+  if (!apiKey) return null;
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: promptText }] }]
+  };
+  if (systemInstruction) {
+    body.systemInstruction = { parts: [{ text: systemInstruction }] };
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Gemini API 오류 (${res.status}): ${errText.slice(0, 120)}`);
+  }
+  const data = await res.json();
+  return data?.candidates?.[0]?.content?.parts?.[0]?.text || '응답을 받지 못했습니다.';
+}
 
 export async function askTeacher(prompt, context = {}) {
   const q = prompt.trim();
   if (!q) return '궁금한 점을 편하게 적어주세요!';
 
   const certName = context.certName || '현재 자격증';
+  const { apiKey } = getAiConfig();
+
+  if (apiKey) {
+    try {
+      const sys = `너는 "${certName}" 자격증 공부를 돕는 친절한 옆자리 AI 선생님이다.
+핵심 원칙:
+1) 어려운 용어를 쉬운 비유로 풀어서 이해시킨다.
+2) "왜 그러지?" 질문에는 원리 → 헷갈리는 비교 포인트 → 암기 팁(키워드/두문자) 순서로 간결하게 답한다.
+3) 한국어로 군더더기 없이 깔끔하게 답한다.`;
+      const reply = await callGemini(q, sys);
+      if (reply) return reply;
+    } catch (err) {
+      return `AI 연결에 문제가 생겼어요:\n${err.message}\n\n[자격증 탭 → AI 선생님 설정]에서 API 키를 확인해 주세요.`;
+    }
+  }
 
   if (/왜|이유|헷갈/.test(q)) {
     return [
-      `[${certName} · AI 선생님 (데모)]`,
+      `[${certName} · AI 선생님 (데모 모드)]`,
       `"${q}" 처럼 막힌 포인트를 아주 잘 잡으셨어요.`,
       '',
-      '1) 원리부터: 시험에서 자주 묻는 핵심 개념 1개와 예외 조건 1개를 짝지어 보세요.',
-      '2) 기억 팁: 지금 질문을 [노트 → 왜 그러지?]에 남겨두시면 복습할 때 다시 꺼내드릴게요.',
-      '',
-      '※ 오더 2번에서 Gemini API를 연결하면 실제 녹음·문제 문맥을 읽어 맞춤 해설을 생성합니다.'
+      '1) 원리부터: 핵심 개념 1개와 예외 조건 1개를 짝지어 보세요.',
+      '2) 기억 팁: [자격증 탭]에 Gemini API 키를 넣으면 지금 바로 진짜 AI 선생님이 맞춤 해설을 해줍니다!'
     ].join('\n');
   }
 
   return [
-    `[${certName} · AI 선생님 (데모)]`,
+    `[${certName} · AI 선생님 (데모 모드)]`,
     `질문: "${q}"`,
     '',
-    '지금은 오프라인 개발환경용 데모 응답입니다. 오더 2번("Gemini API 연동")을 내리시면 실제 AI 해설·암기 팁·녹음 요약이 바로 작동합니다!'
+    '지금은 API 키 미설정 데모 모드입니다.',
+    '[자격증 탭 → AI 선생님 설정]에 본인 Gemini API 키를 입력하면 바로 실제 AI 해설이 켜집니다.'
   ].join('\n');
 }
 
@@ -38,17 +99,44 @@ export async function summarizeSessionEvents(events = [], certName = '') {
     ...memos.map((m) => `- ${m.text}`)
   ];
 
-  return {
-    summary: memos.length || audioCount || photoCount
-      ? {
-          title: `${certName} 공부 세션 요약`,
-          body: summaryLines.join('\n')
-        }
-      : null,
-    whyNotes: whyCandidates.map((w) => ({
+  const { apiKey } = getAiConfig();
+  let summaryBody = summaryLines.join('\n');
+
+  if (apiKey && memos.length) {
+    try {
+      const prompt = `다음은 "${certName}" 공부 세션 중 기록한 메모와 궁금증이야.
+복습하기 좋게 핵심 요약(3~5줄)과 암기 키워드를 정리해줘.
+
+${summaryLines.join('\n')}`;
+      const aiSummary = await callGemini(prompt, '너는 간결한 자격증 요약 도우미다. 한국어로 정리하라.');
+      if (aiSummary) summaryBody = aiSummary;
+    } catch {
+      // 실패 시 기본 메모 요약 유지
+    }
+  }
+
+  const whyNotes = [];
+  for (const w of whyCandidates) {
+    let answer = '[자격증 탭]에 Gemini API 키를 입력하면 이 질문의 쉬운 해설이 자동 생성됩니다.';
+    if (apiKey) {
+      try {
+        const a = await askTeacher(w.text, { certName });
+        if (a) answer = a;
+      } catch {
+        // 기본 안내 유지
+      }
+    }
+    whyNotes.push({
       title: w.text,
       body: '공부하기 세션 메모에서 자동 포착됨',
-      answer: '실제 AI API 연결 후(오더 2번) 이 질문에 대한 쉬운 해설이 자동 생성됩니다.'
-    }))
+      answer
+    });
+  }
+
+  return {
+    summary: memos.length || audioCount || photoCount
+      ? { title: `${certName} 공부 세션 요약`, body: summaryBody }
+      : null,
+    whyNotes
   };
 }
