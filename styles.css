@@ -336,7 +336,7 @@ button, input, textarea, select {
   margin: 4px 0 12px;
 }
 
-.action-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .memo-row {
   display: flex;
