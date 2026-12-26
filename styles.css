@@ -403,6 +403,82 @@ button, input, textarea, select {
   font-size: 13px;
 }
 
+.choices-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.choice-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #0b1220;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: 0.12s ease;
+}
+.choice-btn:hover { border-color: var(--accent); }
+.choice-btn.selected {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.16);
+}
+.choice-btn.correct {
+  border-color: var(--ok);
+  background: rgba(52, 211, 153, 0.18);
+  color: #d1fae5;
+}
+.choice-btn.wrong {
+  border-color: var(--danger);
+  background: rgba(248, 113, 113, 0.18);
+  color: #fee2e2;
+}
+.choice-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--bg-elev);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.essay-input {
+  width: 100%;
+  margin-top: 10px;
+  background: #0b1220;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 13px;
+  resize: vertical;
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.result-badge {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.result-badge.ok { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.45); }
+.result-badge.bad { background: rgba(248, 113, 113, 0.18); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.45); }
+.tag.hit { color: #6ee7b7; border-color: rgba(52, 211, 153, 0.5); background: rgba(52, 211, 153, 0.16); }
+.tag.miss { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1); }
+
 .kw-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
 .bar-row {

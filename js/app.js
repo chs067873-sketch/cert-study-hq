@@ -24,6 +24,9 @@ let state = loadState();
 let currentTab = 'home';
 let problemFilter = 'all';
 let revealedIds = new Set();
+let selectedChoices = {};   // { [problemId]: choiceText }
+let essayDrafts = {};       // { [problemId]: userText }
+let checkedResults = {};    // { [problemId]: { isCorrect?, matched?, missed? } }
 
 // 실시간 공부하기 세션 상태 (다른 탭으로 이동해도 유지됨)
 let activeSession = null;
@@ -466,10 +469,55 @@ function renderProblems() {
   const listHtml = filtered.map(({ problem: p, num }) => {
     const cluster = state.clusters.find((c) => c.id === p.clusterId);
     const revealed = revealedIds.has(p.id);
+    const chosen = selectedChoices[p.id] || '';
+    const result = checkedResults[p.id] || null;
     const strip = STATUS_DEFS.map((s) => `
       <button class="sym-btn ${s.css} ${p.status === s.code ? 'active' : ''}"
         data-pid="${p.id}" data-code="${s.code}" title="${s.label}" type="button">${s.code}</button>
     `).join('');
+
+    const choicesHtml = p.choices.length ? `
+      <div class="choices-list">
+        ${p.choices.map((c, i) => {
+          let cls = 'choice-btn';
+          if (result) {
+            if (c === p.answer) cls += ' correct';
+            else if (c === chosen && !result.isCorrect) cls += ' wrong';
+          } else if (c === chosen) {
+            cls += ' selected';
+          }
+          return `
+            <button class="${cls}" data-pick-pid="${p.id}" data-pick-val="${escapeHtml(c)}" type="button" ${result ? 'disabled' : ''}>
+              <span class="choice-num">${i + 1}</span>
+              <span>${escapeHtml(c)}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
+
+    const essayHtml = p.type === 'essay' ? `
+      <textarea class="essay-input" rows="2" data-essay-pid="${p.id}" placeholder="떠오르는 키워드나 내 답안을 먼저 적어보고 [답 확인]을 눌러보세요">${escapeHtml(essayDrafts[p.id] || '')}</textarea>
+    ` : '';
+
+    let resultBadgeHtml = '';
+    if (result) {
+      if (p.type === 'mcq' && p.choices.length) {
+        resultBadgeHtml = result.isCorrect
+          ? `<span class="result-badge ok">정답!</span>`
+          : `<span class="result-badge bad">오답 · 정답 확인</span>`;
+      } else if (typeof result.total === 'number' && result.total > 0) {
+        resultBadgeHtml = `<span class="result-badge ${result.matched.length === result.total ? 'ok' : 'bad'}">키워드 ${result.matched.length}/${result.total} 포함</span>`;
+      }
+    }
+
+    const kwHtml = (p.keywords || []).map((k) => {
+      if (result && Array.isArray(result.matched)) {
+        const hit = result.matched.includes(k);
+        return `<span class="tag ${hit ? 'hit' : 'miss'}">${hit ? '✓ ' : ''}${escapeHtml(k)}</span>`;
+      }
+      return `<span class="tag">${escapeHtml(k)}</span>`;
+    }).join('');
 
     return `
       <article class="card">
@@ -481,12 +529,19 @@ function renderProblems() {
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button class="chip-btn accent" data-ask-pid="${p.id}" type="button">✦ AI 질문</button>
-            <button class="chip-btn" data-toggle-ans="${p.id}" type="button">${revealed ? '해설 접기' : '답 · 해설 보기'}</button>
           </div>
         </div>
         <p style="margin:10px 0 6px;line-height:1.5;font-weight:600;">${escapeHtml(p.question)}</p>
-        ${p.choices.length ? `<div class="card-muted">${p.choices.map((c, i) => `${i + 1}. ${escapeHtml(c)}`).join(' · ')}</div>` : ''}
-        <div class="kw-list">${(p.keywords || []).map((k) => `<span class="tag">${escapeHtml(k)}</span>`).join('')}</div>
+        ${choicesHtml}
+        ${essayHtml}
+        <div class="check-row">
+          ${result
+            ? `<button class="btn" data-reset-pid="${p.id}" type="button">다시 풀기</button>`
+            : `<button class="btn primary" data-check-pid="${p.id}" type="button">답 확인</button>`}
+          <button class="chip-btn" data-toggle-ans="${p.id}" type="button">${revealed ? '해설 접기' : '해설 보기'}</button>
+          ${resultBadgeHtml}
+        </div>
+        <div class="kw-list">${kwHtml}</div>
         <div class="symbol-strip" aria-label="원클릭 상태 표시">${strip}</div>
         ${revealed ? `
           <div class="problem-answer">
@@ -763,6 +818,77 @@ function bindViewEvents() {
 
   document.querySelectorAll('[data-pid][data-code]').forEach((btn) => {
     btn.addEventListener('click', () => setProblemStatus(btn.dataset.pid, btn.dataset.code));
+  });
+
+  document.querySelectorAll('[data-pick-pid]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.dataset.pickPid;
+      selectedChoices[pid] = btn.dataset.pickVal;
+      renderContent();
+    });
+  });
+
+  document.querySelectorAll('[data-essay-pid]').forEach((ta) => {
+    ta.addEventListener('input', () => {
+      essayDrafts[ta.dataset.essayPid] = ta.value;
+    });
+  });
+
+  document.querySelectorAll('[data-check-pid]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.dataset.checkPid;
+      const hit = findProblemById(pid);
+      if (!hit) return;
+      const p = hit.problem;
+      if (p.type === 'mcq' && p.choices.length) {
+        const chosen = selectedChoices[pid];
+        if (!chosen) {
+          showToast('먼저 보기를 하나 선택해 주세요!');
+          return;
+        }
+        const isCorrect = chosen === p.answer;
+        checkedResults[pid] = { isCorrect };
+        revealedIds.add(pid);
+        if (activeSession) {
+          activeSession.events.unshift({
+            id: uid('ev'),
+            type: 'problem',
+            at: Date.now(),
+            text: `#${hit.num} 풀이 결과: ${isCorrect ? '정답' : '오답'}`
+          });
+        }
+        showToast(isCorrect ? `#${hit.num} 정답! 아는 것이면 O/□로 체크하세요` : `#${hit.num} 오답! 해설 보고 V// 표시해두세요`);
+      } else {
+        const draft = (essayDrafts[pid] || '').replace(/\s+/g, '').toLowerCase();
+        const kws = p.keywords || [];
+        const matched = kws.filter((k) => {
+          const clean = k.replace(/\(.*?\)/g, '').replace(/\s+/g, '').toLowerCase();
+          return clean && draft.includes(clean);
+        });
+        checkedResults[pid] = { matched, total: kws.length };
+        revealedIds.add(pid);
+        if (activeSession) {
+          activeSession.events.unshift({
+            id: uid('ev'),
+            type: 'problem',
+            at: Date.now(),
+            text: `#${hit.num} 서술형 답 확인 (키워드 ${matched.length}/${kws.length})`
+          });
+        }
+        showToast(kws.length ? `키워드 ${matched.length}/${kws.length} 포함!` : '정답·해설을 확인하세요');
+      }
+      renderContent();
+    });
+  });
+
+  document.querySelectorAll('[data-reset-pid]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.dataset.resetPid;
+      delete checkedResults[pid];
+      delete selectedChoices[pid];
+      revealedIds.delete(pid);
+      renderContent();
+    });
   });
 
   document.querySelectorAll('[data-toggle-ans]').forEach((btn) => {

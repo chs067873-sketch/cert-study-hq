@@ -1,4 +1,4 @@
-const CACHE_NAME = 'certstudy-hq-v4';
+const CACHE_NAME = 'certstudy-hq-v5';
 const ASSETS = [
   './',
   './index.html',
