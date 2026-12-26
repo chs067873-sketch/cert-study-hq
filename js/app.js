@@ -14,6 +14,7 @@ import { askTeacher, summarizeSessionEvents, getAiConfig, saveAiConfig } from '.
 const TABS = [
   { id: 'home', label: '홈', icon: '🏠' },
   { id: 'study', label: '공부하기', icon: '🎧' },
+  { id: 'review', label: '핵심복습', icon: '🔥' },
   { id: 'problems', label: '문제·유형', icon: '🧩' },
   { id: 'notes', label: '노트', icon: '📝' },
   { id: 'certs', label: '자격증', icon: '🎯' }
@@ -24,6 +25,7 @@ let state = loadState();
 let currentTab = 'home';
 let problemFilter = 'all';
 let revealedIds = new Set();
+let revealedKwIds = new Set();
 let selectedChoices = {};   // { [problemId]: choiceText }
 let essayDrafts = {};       // { [problemId]: userText }
 let checkedResults = {};    // { [problemId]: { isCorrect?, matched?, missed? } }
@@ -454,6 +456,98 @@ function renderStudy() {
   `;
 }
 
+function renderCoreReview() {
+  const cert = getActiveCert();
+  const indexed = getCertProblemsIndexed(cert.id);
+  const targets = indexed.filter((x) => ['V', '/', '△'].includes(x.problem.status));
+  const vCount = targets.filter((x) => x.problem.status === 'V').length;
+  const slashCount = targets.filter((x) => x.problem.status === '/').length;
+  const triCount = targets.filter((x) => x.problem.status === '△').length;
+
+  const certClusters = state.clusters.filter((c) => c.certId === cert.id);
+  const grouped = certClusters.map((c) => ({
+    cluster: c,
+    items: targets.filter((x) => x.problem.clusterId === c.id)
+  })).filter((g) => g.items.length > 0);
+
+  const unclustered = targets.filter((x) => !x.problem.clusterId || !certClusters.some((c) => c.id === x.problem.clusterId));
+  if (unclustered.length) {
+    grouped.push({
+      cluster: { id: 'cl_none', title: '미분류 핵심 문제', summary: '유형 묶음 없이 등록된 V / / / △ 문제' },
+      items: unclustered
+    });
+  }
+
+  const groupsHtml = grouped.map(({ cluster, items }) => `
+    <section class="card review-cluster">
+      <div class="kpi-row">
+        <div>
+          <h2 class="card-title" style="margin:0;">${escapeHtml(cluster.title)}</h2>
+          <div class="card-muted" style="margin-top:4px;">${escapeHtml(cluster.summary || '비슷한 개념끼리 묶어 이해하기')}</div>
+        </div>
+        <span class="tag v">${items.length}개 남음</span>
+      </div>
+      ${items.map(({ problem: p, num }) => {
+        const kwShown = revealedKwIds.has(p.id);
+        const strip = STATUS_DEFS.map((s) => `
+          <button class="sym-btn ${s.css} ${p.status === s.code ? 'active' : ''}"
+            data-pid="${p.id}" data-code="${s.code}" title="${s.label}" type="button">${s.code}</button>
+        `).join('');
+        return `
+          <div class="review-item">
+            <div class="kpi-row">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <span class="prob-num">#${num}</span>
+                <span class="tag">${p.type === 'essay' ? '서술형' : '객관식'}</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="chip-btn" data-toggle-kw="${p.id}" type="button">${kwShown ? '키워드 가리기' : '키워드 확인'}</button>
+                <button class="chip-btn accent" data-ask-pid="${p.id}" type="button">✦ AI 질문</button>
+              </div>
+            </div>
+            <div style="font-size:14px;font-weight:600;line-height:1.45;">${escapeHtml(p.question)}</div>
+            ${(p.keywords || []).length ? `
+              <div style="display:flex;flex-wrap:wrap;gap:6px;" class="${kwShown ? '' : 'kw-hidden'}" data-toggle-kw="${p.id}">
+                ${p.keywords.map((k) => `<span class="tag accent">${escapeHtml(k)}</span>`).join('')}
+              </div>
+            ` : ''}
+            ${kwShown ? `
+              <div class="card-muted" style="line-height:1.45;">
+                <strong style="color:var(--text);">정답:</strong> ${escapeHtml(p.answer)}<br/>
+                ${escapeHtml(p.explanation)}
+              </div>
+            ` : ''}
+            <div class="symbol-strip" style="margin-top:2px;">${strip}</div>
+          </div>
+        `;
+      }).join('')}
+    </section>
+  `).join('') || `
+    <section class="card hero" style="text-align:center;padding:28px 16px;">
+      <div style="font-size:24px;">🎉</div>
+      <div style="font-weight:700;margin-top:6px;">핵심복습 대상(V · / · △)을 모두 끝냈습니다!</div>
+      <div class="card-muted" style="margin-top:4px;">이제 □(이해함) / O(아는 것) 장기 복습만 가볍게 확인하세요.</div>
+    </section>
+  `;
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">핵심복습</h1>
+        <p class="page-sub">V(모름) · /(틀림) · △(다시 볼 것)만 유형별로 묶어 V → □ 이해함까지 끌어올립니다</p>
+      </div>
+    </div>
+
+    <div class="grid-3">
+      <div class="card"><div class="card-muted">V (아예 모름)</div><div class="stat-big" style="color:var(--danger)">${vCount}</div></div>
+      <div class="card"><div class="card-muted">/ (틀림)</div><div class="stat-big" style="color:#fb923c">${slashCount}</div></div>
+      <div class="card"><div class="card-muted">△ (다시 볼 것)</div><div class="stat-big" style="color:var(--warn)">${triCount}</div></div>
+    </div>
+
+    <div class="stack">${groupsHtml}</div>
+  `;
+}
+
 function renderProblems() {
   const cert = getActiveCert();
   const indexed = getCertProblemsIndexed(cert.id);
@@ -709,6 +803,7 @@ function renderContent() {
   const views = {
     home: renderHome,
     study: renderStudy,
+    review: renderCoreReview,
     problems: renderProblems,
     notes: renderNotes,
     certs: renderCerts
@@ -723,8 +818,7 @@ function bindViewEvents() {
     switchTab('study');
   });
   el('goReviewBtn')?.addEventListener('click', () => {
-    problemFilter = 'V';
-    switchTab('problems');
+    switchTab('review');
   });
 
   document.querySelectorAll('[data-select-mode]').forEach((btn) => {
@@ -896,6 +990,15 @@ function bindViewEvents() {
       const id = btn.dataset.toggleAns;
       if (revealedIds.has(id)) revealedIds.delete(id);
       else revealedIds.add(id);
+      renderContent();
+    });
+  });
+
+  document.querySelectorAll('[data-toggle-kw]').forEach((node) => {
+    node.addEventListener('click', () => {
+      const id = node.dataset.toggleKw;
+      if (revealedKwIds.has(id)) revealedKwIds.delete(id);
+      else revealedKwIds.add(id);
       renderContent();
     });
   });

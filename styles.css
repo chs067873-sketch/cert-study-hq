@@ -194,7 +194,7 @@ button, input, textarea, select {
   background: #0b1220;
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   z-index: 25;
   padding-bottom: env(safe-area-inset-bottom);
 }
@@ -480,6 +480,26 @@ button, input, textarea, select {
 .tag.miss { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.1); }
 
 .kw-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.review-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.review-item {
+  padding: 12px;
+  border-radius: 12px;
+  background: #0b1220;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kw-hidden {
+  filter: blur(5px);
+  user-select: none;
+  cursor: pointer;
+}
+.kw-hidden:hover { filter: blur(2px); }
 
 .bar-row {
   display: flex;
