@@ -1,4 +1,4 @@
-const STORAGE_KEY = 'certstudy_hq_state_v1';
+const STORAGE_KEY = 'certstudy_hq_state_v2';
 
 // 원클릭 기호 시스템 (오더 1번에서 순서/6버튼 확장 등 언제든 변경)
 export const STATUS_DEFS = [
@@ -30,96 +30,129 @@ export function uid(prefix = 'id') {
 
 export function createSeedState() {
   const now = Date.now();
-  const futureDate = new Date(now + 42 * 86400000).toISOString().slice(0, 10);
+  const futureDate = new Date(now + 60 * 86400000).toISOString().slice(0, 10);
 
   return {
-    activeCertId: 'cert_info',
+    activeCertId: 'cert_gas_master',
     certifications: [
-      { id: 'cert_info', name: '정보처리기사 (샘플)', examDate: futureDate, hasEssay: true },
-      { id: 'cert_custom', name: '내 자격증 추가 전', examDate: '', hasEssay: true }
+      { id: 'cert_gas_master', name: '가스기능장', examDate: futureDate, hasEssay: true }
     ],
     clusters: [
       {
-        id: 'cl_db',
-        certId: 'cert_info',
-        title: '정규화 · 이상현상 묶음',
-        summary: '부분/이행 함수 종속 제거 흐름으로 묶어서 이해하기'
+        id: 'cl_comb',
+        certId: 'cert_gas_master',
+        title: '연소 · 폭발범위 (르샤틀리에)',
+        summary: '혼합가스 폭발한계 계산 공식과 온도·압력 변화에 따른 폭발범위 변화 묶기'
       },
       {
-        id: 'cl_os',
-        certId: 'cert_info',
-        title: '교착상태 · 스케줄링',
-        summary: '발생 조건 4가지와 해결 기법을 키워드로 연결'
+        id: 'cl_storage',
+        certId: 'cert_gas_master',
+        title: '저장 · 충전 · 이상현상',
+        summary: 'LNG 롤오버, BLEVE, 아세틸렌 다공성 물질 등 위험 현상과 방지대책 연결'
+      },
+      {
+        id: 'cl_toxic',
+        certId: 'cert_gas_master',
+        title: '독성가스 · 제독제 · 안전장치',
+        summary: '주요 독성가스 제독제·제거방법과 안전밸브/긴급차단장치 핵심 키워드 암기'
       }
     ],
     problems: [
       {
-        id: 'p_1',
-        certId: 'cert_info',
+        id: 'p_gas_1',
+        certId: 'cert_gas_master',
         type: 'mcq',
-        clusterId: 'cl_db',
-        question: '부분 함수적 종속을 제거하여 기본키의 모든 속성에 완전 함수적 종속이 되도록 하는 정규형은?',
-        choices: ['1정규형', '2정규형', '3정규형', 'BCNF'],
-        answer: '2정규형',
-        keywords: ['부분 함수적 종속', '완전 함수적 종속', '2NF'],
-        explanation: '1NF(원자값) → 2NF(부분 종속 제거) → 3NF(이행 종속 제거) 순서로 외우면 헷갈리지 않아요.',
+        clusterId: 'cl_comb',
+        question: '혼합가스의 폭발하한계(L)를 구하는 르샤틀리에(Le Chatelier) 식의 전제 조건으로 옳지 않은 것은?',
+        choices: ['각 성분이 서로 화학반응을 하지 않을 것', '혼합가스의 발열량이 같거나 유사할 것', '각 성분의 폭발하한계 농도가 주어질 것', '불활성 가스가 다량 혼합되어 있을 것'],
+        answer: '불활성 가스가 다량 혼합되어 있을 것',
+        keywords: ['르샤틀리에', '폭발하한계', '화학반응 없음', '혼합가스'],
+        explanation: '르샤틀리에 식 100/L = V1/L1 + V2/L2 + ... 은 성분 간 화학반응이 없고 발열량이 유사한 가연성 혼합가스에 적용합니다. CO2·N2 등 불활성 가스가 많으면 오차가 커집니다.',
         status: 'V',
         history: [{ status: 'V', at: now - 86400000 }],
         nextReviewAt: now - 1000
       },
       {
-        id: 'p_2',
-        certId: 'cert_info',
+        id: 'p_gas_2',
+        certId: 'cert_gas_master',
         type: 'essay',
-        clusterId: 'cl_os',
-        question: '[서술형] 교착상태(Deadlock) 발생의 4가지 필요조건을 나열하시오.',
+        clusterId: 'cl_storage',
+        question: '[서술형/실기] LNG 저장탱크에서 발생하는 롤오버(Rollover) 현상의 정의와 방지대책을 3가지 이상 쓰시오.',
         choices: [],
-        answer: '상호배제, 점유와 대기, 비선점, 환형 대기',
-        keywords: ['상호배제', '점유와 대기', '비선점', '환형 대기'],
-        explanation: '하나라도 깨면 교착상태 예방! "상·점·비·환" 4글자로 연결해 두세요.',
+        answer: '서로 다른 밀도·온도의 LNG가 층을 이루었다가 하층이 과열되어 급격히 상하 역전·대량 증발하는 현상. 방지: 밀도 관리(상·하부 주입 구분), 교반(순환 펌프), 탱크 내 온도·밀도 모니터링, 동일 산지/조성 LNG 혼합 저장.',
+        keywords: ['층상화(밀도차)', '과열', '급격한 혼합·대량 BOG', '교반·순환', '상하부 주입'],
+        explanation: '"밀도차 층상화 → 하층 과열 → 급반전(대량 BOG 발생)" 흐름으로 이해하고, 방지책은 원인(층상화)을 깨는 것(교반, 주입 위치 분리, 밀도 관리)으로 묶어 외우세요.',
         status: '△',
         history: [{ status: '/', at: now - 172800000 }, { status: '△', at: now - 36000000 }],
         nextReviewAt: now - 500
       },
       {
-        id: 'p_3',
-        certId: 'cert_info',
+        id: 'p_gas_3',
+        certId: 'cert_gas_master',
         type: 'mcq',
-        clusterId: 'cl_db',
-        question: 'A → B 이고 B → C 일 때 A → C 가 성립하는 이행 함수 종속을 제거하는 정규형은?',
-        choices: ['1정규형', '2정규형', '3정규형', '4정규형'],
-        answer: '3정규형',
-        keywords: ['이행 함수 종속', '3NF'],
-        explanation: '2NF(부분) 다음은 3NF(이행). A→B→C 고리를 끊는다고 생각하면 바로 떠오릅니다.',
+        clusterId: 'cl_storage',
+        question: '고압가스 안전관리법상 아세틸렌을 용기에 충전할 때 사용하는 용제로 가장 대표적인 것은?',
+        choices: ['벤젠', '아세톤 또는 DMF', '톨루엔', '메탄올'],
+        answer: '아세톤 또는 DMF',
+        keywords: ['아세틸렌', '아세톤', 'DMF', '다공성 물질'],
+        explanation: '아세틸렌은 고압에서 자체 분해폭발 위험이 있으므로 다공성 물질(규조토·목탄 등)을 채우고 아세톤 또는 DMF(디메틸포름아미드)에 용해시켜 안전하게 저장합니다.',
         status: '□',
         history: [{ status: 'V', at: now - 259200000 }, { status: '□', at: now - 7200000 }],
         nextReviewAt: now + 3 * 86400000
+      },
+      {
+        id: 'p_gas_4',
+        certId: 'cert_gas_master',
+        type: 'essay',
+        clusterId: 'cl_storage',
+        question: '[서술형/실기] 아세틸렌 용기에 다공성 물질과 아세톤(또는 DMF)을 충전하는 이유를 쓰시오.',
+        choices: [],
+        answer: '아세틸렌의 자체 분해폭발을 방지하기 위해, 다공성 물질로 미세 공간을 만들어 화염 전파(폭발)를 차단하고 아세톤/DMF에 용해시켜 고압 충전의 안전성을 확보한다.',
+        keywords: ['자체 분해폭발 방지', '화염 전파 차단', '용해 저장', '안전성 확보'],
+        explanation: '앞의 객관식 문제(아세톤/DMF)와 한 묶음으로 외우면 필기·실기가 동시에 해결됩니다!',
+        status: '/',
+        history: [{ status: '/', at: now - 50000000 }],
+        nextReviewAt: now - 200
+      },
+      {
+        id: 'p_gas_5',
+        certId: 'cert_gas_master',
+        type: 'mcq',
+        clusterId: 'cl_toxic',
+        question: '독성가스인 염소(Cl2)가 누출되었을 때 제독제로 가장 적절한 것은?',
+        choices: ['물(다량)', '가성소다(NaOH) 수용액', '희석 황산', '에탄올'],
+        answer: '가성소다(NaOH) 수용액',
+        keywords: ['염소(Cl2)', '가성소다(NaOH)', '중화 제독'],
+        explanation: '암모니아(NH3)는 수용성이 매우 커서 물로 흡수, 염소(Cl2)·황화수소(H2S) 등 산성 가스는 가성소다(NaOH) 등 알칼리성 수용액으로 중화 제독합니다.',
+        status: 'O',
+        history: [{ status: '□', at: now - 300000000 }, { status: 'O', at: now - 86400000 }],
+        nextReviewAt: now + 10 * 86400000
       }
     ],
     notes: [
       {
-        id: 'n_1',
-        certId: 'cert_info',
+        id: 'n_gas_1',
+        certId: 'cert_gas_master',
         type: 'why',
-        title: '왜 2정규형이 아니라 3정규형에서 이행 종속을 빼지?',
-        body: '셀프 녹음 00:04:12에서 질문 포착됨',
-        answer: '2정규형은 "복합키의 일부"에 매달린 문제부터 해결합니다. 기본키가 하나뿐이면 이미 2정규형이고, 그다음 단계인 3정규형에서 "키가 아닌 속성끼리 이어진 고리(A→B→C)"를 정리하기 때문입니다.',
+        title: '왜 아세틸렌은 압축해서 저장하지 않고 아세톤/DMF에 녹여서 저장하지?',
+        body: '셀프 녹음에서 질문 포착됨 (예시)',
+        answer: '아세틸렌(C2H2)은 분자 내 삼중결합 때문에 불안정해서 산소가 없어도 압력이 높아지면 스스로 분해하며 폭발(분해폭발)할 수 있어요. 그래서 다공성 물질로 화염 전파 공간을 잘게 쪼개고, 아세톤/DMF에 녹여 압력을 낮춰 안전하게 충전합니다.',
         createdAt: now - 43200000
       },
       {
-        id: 'n_2',
-        certId: 'cert_info',
+        id: 'n_gas_2',
+        certId: 'cert_gas_master',
         type: 'summary',
-        title: '정규화 핵심 흐름 1줄 요약',
-        body: '원자값(1NF) → 부분종속 제거(2NF) → 이행종속 제거(3NF) → 결정자 후보키(BCNF)',
+        title: '가스기능장 연소 · 제독 핵심 1줄 요약',
+        body: '• 폭발범위 확대 조건: 온도↑ · 압력↑(일반) · 산소농도↑\n• 제독제: 암모니아(NH3) → 물 / 염소(Cl2)·황화수소(H2S) → 가성소다(NaOH)\n• 롤오버 방지: 밀도관리 · 상하부 주입분리 · 교반(순환)',
         answer: '',
         createdAt: now - 86400000
       }
     ],
     sessions: [
       {
-        id: 's_seed_1',
-        certId: 'cert_info',
+        id: 's_gas_1',
+        certId: 'cert_gas_master',
         mode: 'book',
         device: 'iPad',
         startedAt: now - 90000000,
@@ -128,8 +161,8 @@ export function createSeedState() {
         events: []
       },
       {
-        id: 's_seed_2',
-        certId: 'cert_info',
+        id: 's_gas_2',
+        certId: 'cert_gas_master',
         mode: 'wrong',
         device: 'Android',
         startedAt: now - 45000000,
