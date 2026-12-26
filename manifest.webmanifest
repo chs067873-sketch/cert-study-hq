@@ -1,0 +1,19 @@
+{
+  "name": "CertStudy HQ — 자격증 AI 공부 사령부",
+  "short_name": "CertStudy",
+  "description": "항상 켜두고 옆에 AI 선생님과 함께 공부하는 자격증 복습·이해 앱",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "orientation": "any",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,678 @@
+import {
+  STATUS_DEFS,
+  STUDY_MODES,
+  detectDevice,
+  loadState,
+  saveState,
+  getNextReviewAt,
+  formatDuration,
+  formatMinutes,
+  uid
+} from './store.js';
+import { askTeacher, summarizeSessionEvents } from './ai-adapter.js';
+
+const TABS = [
+  { id: 'home', label: '홈', icon: '🏠' },
+  { id: 'study', label: '공부하기', icon: '🎧' },
+  { id: 'problems', label: '문제·유형', icon: '🧩' },
+  { id: 'notes', label: '노트', icon: '📝' },
+  { id: 'certs', label: '자격증', icon: '🎯' }
+];
+
+const device = detectDevice();
+let state = loadState();
+let currentTab = 'home';
+let problemFilter = 'all';
+let revealedIds = new Set();
+
+// 실시간 공부하기 세션 상태 (다른 탭으로 이동해도 유지됨)
+let activeSession = null;
+let sessionTick = null;
+let mediaRecorder = null;
+let audioChunks = [];
+let isRecording = false;
+let toastTimer = null;
+
+const el = (id) => document.getElementById(id);
+
+function escapeHtml(str = '') {
+  return String(str).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+function getActiveCert() {
+  return state.certifications.find((c) => c.id === state.activeCertId) || state.certifications[0];
+}
+
+function persist() {
+  saveState(state);
+}
+
+function showToast(msg) {
+  const t = el('toast');
+  t.textContent = msg;
+  t.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), 2200);
+}
+
+function renderNav() {
+  const cert = getActiveCert();
+  el('sidebarCertName').textContent = cert ? cert.name : '자격증 없음';
+  el('mobileCertName').textContent = cert ? cert.name : '자격증 없음';
+  el('deviceBadge').textContent = `현재 기기: ${device}`;
+
+  el('sideNav').innerHTML = TABS.map((t) => `
+    <button class="nav-item ${currentTab === t.id ? 'active' : ''}" data-tab="${t.id}" type="button">
+      <span>${t.icon}</span><span>${t.label}</span>
+    </button>
+  `).join('');
+
+  el('bottomNav').innerHTML = TABS.map((t) => `
+    <button class="bnav-item ${currentTab === t.id ? 'active' : ''}" data-tab="${t.id}" type="button">
+      <span class="bnav-ico">${t.icon}</span><span>${t.label}</span>
+    </button>
+  `).join('');
+
+  document.querySelectorAll('[data-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+}
+
+function switchTab(tabId) {
+  currentTab = tabId;
+  renderAll();
+}
+
+function updateMiniBar() {
+  const bar = el('studyMiniBar');
+  if (!activeSession || currentTab === 'study') {
+    bar.classList.add('hidden');
+    return;
+  }
+  const mode = STUDY_MODES.find((m) => m.id === activeSession.mode);
+  const elapsed = Math.floor((Date.now() - activeSession.startedAt) / 1000);
+  el('miniBarMode').textContent = mode ? mode.title : '공부 중';
+  el('miniBarTimer').textContent = formatDuration(elapsed);
+  el('miniBarRec').classList.toggle('hidden', !isRecording);
+  bar.classList.remove('hidden');
+}
+
+function startStudySession(modeId = 'book') {
+  if (activeSession) return;
+  const cert = getActiveCert();
+  activeSession = {
+    id: uid('sess'),
+    certId: cert.id,
+    mode: modeId,
+    device,
+    startedAt: Date.now(),
+    endedAt: null,
+    durationSec: 0,
+    events: []
+  };
+  sessionTick = setInterval(() => {
+    if (!activeSession) return;
+    const elapsed = Math.floor((Date.now() - activeSession.startedAt) / 1000);
+    const clock = el('sessionClock');
+    if (clock) clock.textContent = formatDuration(elapsed);
+    updateMiniBar();
+  }, 1000);
+  showToast('공부하기 세션 시작! 다른 탭 가도 유지됩니다.');
+  renderAll();
+}
+
+async function stopStudySession() {
+  if (!activeSession) return;
+  if (isRecording) stopRecording();
+
+  activeSession.endedAt = Date.now();
+  activeSession.durationSec = Math.max(1, Math.floor((activeSession.endedAt - activeSession.startedAt) / 1000));
+  state.sessions.unshift(activeSession);
+
+  const cert = getActiveCert();
+  const digest = await summarizeSessionEvents(activeSession.events, cert.name);
+  if (digest.summary) {
+    state.notes.unshift({
+      id: uid('n'),
+      certId: cert.id,
+      type: 'summary',
+      title: digest.summary.title,
+      body: digest.summary.body,
+      answer: '',
+      createdAt: Date.now()
+    });
+  }
+  digest.whyNotes.forEach((w) => {
+    state.notes.unshift({
+      id: uid('n'),
+      certId: cert.id,
+      type: 'why',
+      ...w,
+      createdAt: Date.now()
+    });
+  });
+
+  clearInterval(sessionTick);
+  sessionTick = null;
+  activeSession = null;
+  persist();
+  showToast('세션 저장 완료! 요약/궁금증이 노트에 담겼어요.');
+  renderAll();
+}
+
+function addSessionEvent(type, text, meta = {}) {
+  if (!activeSession) startStudySession('book');
+  activeSession.events.unshift({
+    id: uid('ev'),
+    type,
+    at: Date.now(),
+    text,
+    meta
+  });
+  renderAll();
+}
+
+async function toggleRecording() {
+  if (!activeSession) startStudySession('book');
+  if (isRecording) {
+    stopRecording();
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    addSessionEvent('audio', '마이크 권한/환경 미지원 — 녹음 메타 기록');
+    showToast('이 브라우저에서는 녹음 권한이 필요합니다.');
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      const sizeKb = Math.round(new Blob(audioChunks).size / 1024);
+      addSessionEvent('audio', `셀프 녹음 저장 (${sizeKb} KB)`);
+      stream.getTracks().forEach((tr) => tr.stop());
+    };
+    mediaRecorder.start();
+    isRecording = true;
+    showToast('녹음 시작!');
+    renderAll();
+  } catch {
+    showToast('마이크 권한을 허용해 주세요.');
+  }
+}
+
+function stopRecording() {
+  if (mediaRecorder && isRecording) {
+    mediaRecorder.stop();
+  }
+  isRecording = false;
+  renderAll();
+}
+
+function setProblemStatus(problemId, code) {
+  const p = state.problems.find((x) => x.id === problemId);
+  if (!p) return;
+  const prev = p.status;
+  p.status = code;
+  p.history.push({ status: code, at: Date.now() });
+  p.nextReviewAt = getNextReviewAt(code);
+  if (activeSession) {
+    activeSession.events.unshift({
+      id: uid('ev'),
+      type: 'problem',
+      at: Date.now(),
+      text: `문제 표시 ${prev} → ${code}`,
+      meta: { problemId }
+    });
+  }
+  persist();
+  if (prev === 'V' && code === '□') {
+    showToast('좋아요! V → □ (이해함) 전환 🎉');
+  } else {
+    showToast(`${code} 표시 완료`);
+  }
+  renderAll();
+}
+
+// ---------- Views ----------
+
+function renderHome() {
+  const cert = getActiveCert();
+  const problems = state.problems.filter((p) => p.certId === cert.id);
+  const due = problems.filter((p) => p.nextReviewAt <= Date.now());
+  const vCount = problems.filter((p) => p.status === 'V').length;
+  const dday = cert.examDate
+    ? Math.ceil((new Date(cert.examDate).getTime() - Date.now()) / 86400000)
+    : null;
+
+  const certSessions = state.sessions.filter((s) => s.certId === cert.id);
+  const byDevice = {};
+  const byMode = {};
+  let totalSec = 0;
+  certSessions.forEach((s) => {
+    totalSec += s.durationSec;
+    byDevice[s.device] = (byDevice[s.device] || 0) + s.durationSec;
+    byMode[s.mode] = (byMode[s.mode] || 0) + s.durationSec;
+  });
+
+  const deviceBars = Object.entries(byDevice).map(([dev, sec]) => {
+    const pct = totalSec ? Math.round((sec / totalSec) * 100) : 0;
+    return `
+      <div class="bar-row">
+        <div class="bar-label"><span>${escapeHtml(dev)}</span><span>${formatMinutes(sec)} (${pct}%)</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+      </div>`;
+  }).join('') || '<div class="card-muted">아직 기록된 공부 세션이 없습니다.</div>';
+
+  const modeBars = Object.entries(byMode).map(([modeId, sec]) => {
+    const m = STUDY_MODES.find((x) => x.id === modeId);
+    const pct = totalSec ? Math.round((sec / totalSec) * 100) : 0;
+    return `
+      <div class="bar-row">
+        <div class="bar-label"><span>${m ? m.title : modeId}</span><span>${formatMinutes(sec)} (${pct}%)</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+      </div>`;
+  }).join('') || '<div class="card-muted">공부하기 탭에서 첫 세션을 시작해 보세요.</div>';
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">${escapeHtml(cert.name)}</h1>
+        <p class="page-sub">오늘도 옆에 AI 선생님과 함께 기억에 남는 복습을 해볼까요?</p>
+      </div>
+      ${dday !== null ? `<span class="tag accent">D-${dday >= 0 ? dday : `+${Math.abs(dday)}`}</span>` : ''}
+    </div>
+
+    <section class="card hero">
+      <div class="kpi-row">
+        <div>
+          <div class="card-muted">오늘의 복습 미션</div>
+          <div class="stat-big">${due.length}개 <span style="font-size:15px;font-weight:600;color:var(--muted)">(약 ${Math.max(2, due.length * 2)}분)</span></div>
+        </div>
+        <div class="action-bar">
+          <button class="btn primary" id="goStudyBtn" type="button">${activeSession ? '공부 화면으로 돌아가기' : '공부하기 시작'}</button>
+          <button class="btn" id="goReviewBtn" type="button">복습 풀기</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="grid-3">
+      <div class="card">
+        <div class="card-muted">아예 모름 (V)</div>
+        <div class="stat-big" style="color:var(--danger)">${vCount}</div>
+      </div>
+      <div class="card">
+        <div class="card-muted">총 실공부시간</div>
+        <div class="stat-big" style="color:var(--accent)">${formatMinutes(totalSec)}</div>
+      </div>
+      <div class="card">
+        <div class="card-muted">"왜 그러지?" 노트</div>
+        <div class="stat-big" style="color:var(--accent-2)">${state.notes.filter((n) => n.certId === cert.id && n.type === 'why').length}</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2 class="card-title">기기별 실공부시간</h2>
+        ${deviceBars}
+      </section>
+      <section class="card">
+        <h2 class="card-title">상황(모드)별 실공부시간</h2>
+        ${modeBars}
+      </section>
+    </div>
+  `;
+}
+
+function renderStudy() {
+  const modeId = activeSession ? activeSession.mode : 'book';
+  const elapsed = activeSession ? Math.floor((Date.now() - activeSession.startedAt) / 1000) : 0;
+
+  const modesHtml = STUDY_MODES.map((m) => `
+    <button class="mode-card ${modeId === m.id ? 'active' : ''}" data-select-mode="${m.id}" type="button">
+      <strong>${m.title}</strong>
+      <span>${m.desc}</span>
+    </button>
+  `).join('');
+
+  const eventsHtml = activeSession && activeSession.events.length
+    ? activeSession.events.map((ev) => {
+        const icon = ev.type === 'audio' ? '🎙' : ev.type === 'photo' ? '📷' : ev.type === 'problem' ? '🧩' : '✎';
+        const d = new Date(ev.at);
+        const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        return `<div class="tl-item"><span class="tl-time">${hm}</span><span>${icon} ${escapeHtml(ev.text)}</span></div>`;
+      }).join('')
+    : '<div class="card-muted">세션을 시작하고 녹음 · 사진 · 메모를 남기면 시간순으로 여기에 쌓입니다.</div>';
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">공부하기</h1>
+        <p class="page-sub">활성화하면 다른 탭으로 넘어가도 미니 바로 계속 유지됩니다 · 기기: ${device}</p>
+      </div>
+    </div>
+
+    <div class="grid-3">${modesHtml}</div>
+
+    <section class="card hero">
+      <div class="card-muted">${activeSession ? '실시간 세션 진행 중' : '대기 중 — 모드를 선택하고 시작하세요'}</div>
+      <div class="session-clock" id="sessionClock">${formatDuration(elapsed)}</div>
+      <div class="action-bar">
+        ${activeSession
+          ? `<button class="btn danger" id="stopSessionBtn" type="button">공부 끝 & 정리하기</button>`
+          : `<button class="btn primary" id="startSessionBtn" type="button">공부하기 시작</button>`}
+        <button class="btn ${isRecording ? 'recording' : ''}" id="toggleRecBtn" type="button">${isRecording ? '● 녹음 중지' : '🎙 녹음 시작'}</button>
+        <label class="btn" style="display:inline-flex;align-items:center;gap:6px;">
+          📷 사진 촬영/추가
+          <input type="file" accept="image/*" capture="environment" id="photoInput" class="hidden" />
+        </label>
+        <button class="btn" id="studyAiBtn" type="button">✦ AI 선생님</button>
+      </div>
+
+      <form class="memo-row" id="memoForm">
+        <input type="text" id="memoInput" placeholder="생각나는 것 / '왜 그러지?' 질문을 바로 적어두세요" />
+        <button class="btn primary" type="submit">메모</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">이번 세션 타임라인</h2>
+      <div class="timeline">${eventsHtml}</div>
+    </section>
+  `;
+}
+
+function renderProblems() {
+  const cert = getActiveCert();
+  const all = state.problems.filter((p) => p.certId === cert.id);
+  const filtered = problemFilter === 'all' ? all : all.filter((p) => p.status === problemFilter);
+
+  const filterHtml = [
+    { id: 'all', label: '전체' },
+    ...STATUS_DEFS.map((s) => ({ id: s.code, label: s.code }))
+  ].map((f) => `
+    <button class="chip-btn ${problemFilter === f.id ? 'accent' : ''}" data-filter="${f.id}" type="button">${f.label}</button>
+  `).join('');
+
+  const listHtml = filtered.map((p) => {
+    const cluster = state.clusters.find((c) => c.id === p.clusterId);
+    const revealed = revealedIds.has(p.id);
+    const strip = STATUS_DEFS.map((s) => `
+      <button class="sym-btn ${s.css} ${p.status === s.code ? 'active' : ''}"
+        data-pid="${p.id}" data-code="${s.code}" title="${s.label}" type="button">${s.code}</button>
+    `).join('');
+
+    return `
+      <article class="card">
+        <div class="kpi-row">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="tag">${p.type === 'essay' ? '서술형' : '객관식'}</span>
+            ${cluster ? `<span class="tag accent">${escapeHtml(cluster.title)}</span>` : ''}
+          </div>
+          <button class="chip-btn" data-toggle-ans="${p.id}" type="button">${revealed ? '해설 접기' : '답 · 해설 보기'}</button>
+        </div>
+        <p style="margin:10px 0 6px;line-height:1.5;font-weight:600;">${escapeHtml(p.question)}</p>
+        ${p.choices.length ? `<div class="card-muted">${p.choices.map((c, i) => `${i + 1}. ${escapeHtml(c)}`).join(' · ')}</div>` : ''}
+        <div class="kw-list">${(p.keywords || []).map((k) => `<span class="tag">${escapeHtml(k)}</span>`).join('')}</div>
+        <div class="symbol-strip" aria-label="원클릭 상태 표시">${strip}</div>
+        ${revealed ? `
+          <div class="problem-answer">
+            <div><strong>정답/키워드:</strong> ${escapeHtml(p.answer)}</div>
+            <div style="margin-top:6px;color:var(--muted);">${escapeHtml(p.explanation)}</div>
+          </div>
+        ` : ''}
+      </article>
+    `;
+  }).join('') || '<div class="card card-muted">해당 상태의 문제가 없습니다.</div>';
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">문제·유형</h1>
+        <p class="page-sub">기호를 한 번만 눌러 상태를 전환하세요 (V → □ 이해함 → O)</p>
+      </div>
+      <div class="filter-row">${filterHtml}</div>
+    </div>
+    <div class="stack">${listHtml}</div>
+  `;
+}
+
+function renderNotes() {
+  const cert = getActiveCert();
+  const notes = state.notes.filter((n) => n.certId === cert.id);
+  const whys = notes.filter((n) => n.type === 'why');
+  const summaries = notes.filter((n) => n.type === 'summary');
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">노트</h1>
+        <p class="page-sub">녹음·메모 요약본과 "왜 그러지?" 질문·해설 모음</p>
+      </div>
+    </div>
+
+    <section class="card">
+      <h2 class="card-title">"왜 그러지?" 질문 & AI 해설 (${whys.length})</h2>
+      <div class="stack">
+        ${whys.map((w) => `
+          <div class="problem-answer" style="margin-top:0;">
+            <div style="font-weight:700;">? ${escapeHtml(w.title)}</div>
+            <div class="card-muted" style="margin-top:4px;">${escapeHtml(w.body)}</div>
+            <div style="margin-top:8px;line-height:1.5;">${escapeHtml(w.answer)}</div>
+          </div>
+        `).join('') || '<div class="card-muted">아직 포착된 궁금증이 없습니다. 공부하기 메모에 "왜 그러지?"를 남겨보세요.</div>'}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">요약본 (${summaries.length})</h2>
+      <div class="stack">
+        ${summaries.map((s) => `
+          <div class="problem-answer" style="margin-top:0;">
+            <div style="font-weight:700;">${escapeHtml(s.title)}</div>
+            <div style="margin-top:6px;white-space:pre-wrap;line-height:1.5;">${escapeHtml(s.body)}</div>
+          </div>
+        `).join('') || '<div class="card-muted">아직 요약본이 없습니다.</div>'}
+      </div>
+    </section>
+  `;
+}
+
+function renderCerts() {
+  const list = state.certifications.map((c) => `
+    <div class="card kpi-row">
+      <div>
+        <div style="font-weight:700;">${escapeHtml(c.name)}</div>
+        <div class="card-muted">${c.examDate ? `시험일: ${c.examDate}` : '시험일 미정'} · ${c.hasEssay ? '서술형/실기 포함' : '객관식 위주'}</div>
+      </div>
+      <button class="chip-btn ${c.id === state.activeCertId ? 'accent' : ''}" data-use-cert="${c.id}" type="button">
+        ${c.id === state.activeCertId ? '선택됨' : '전환'}
+      </button>
+    </div>
+  `).join('');
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">자격증</h1>
+        <p class="page-sub">각 자격증 공간을 분리해서 관리합니다 (추후 지인 계정 분리 확장)</p>
+      </div>
+    </div>
+
+    <div class="stack">${list}</div>
+
+    <section class="card">
+      <h2 class="card-title">새 자격증 등록</h2>
+      <form id="addCertForm" class="stack">
+        <div class="field"><input id="newCertName" placeholder="예: 빅데이터분석기사" required /></div>
+        <div class="field"><input id="newCertDate" type="date" /></div>
+        <div><button class="btn primary" type="submit">자격증 추가</button></div>
+      </form>
+    </section>
+  `;
+}
+
+function renderContent() {
+  const views = {
+    home: renderHome,
+    study: renderStudy,
+    problems: renderProblems,
+    notes: renderNotes,
+    certs: renderCerts
+  };
+  el('appContent').innerHTML = (views[currentTab] || renderHome)();
+  bindViewEvents();
+}
+
+function bindViewEvents() {
+  el('goStudyBtn')?.addEventListener('click', () => {
+    if (!activeSession) startStudySession('book');
+    switchTab('study');
+  });
+  el('goReviewBtn')?.addEventListener('click', () => {
+    problemFilter = 'V';
+    switchTab('problems');
+  });
+
+  document.querySelectorAll('[data-select-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (activeSession) {
+        activeSession.mode = btn.dataset.selectMode;
+        showToast('공부 모드를 변경했습니다.');
+        renderAll();
+      } else {
+        startStudySession(btn.dataset.selectMode);
+      }
+    });
+  });
+
+  el('startSessionBtn')?.addEventListener('click', () => startStudySession('book'));
+  el('stopSessionBtn')?.addEventListener('click', stopStudySession);
+  el('toggleRecBtn')?.addEventListener('click', toggleRecording);
+  el('studyAiBtn')?.addEventListener('click', openAiDrawer);
+
+  el('photoInput')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    addSessionEvent('photo', `문제/교재 사진 등록: ${file.name}`);
+    showToast('사진이 세션 타임라인에 기록됐어요.');
+    e.target.value = '';
+  });
+
+  el('memoForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = el('memoInput');
+    const txt = input.value.trim();
+    if (!txt) return;
+    addSessionEvent('memo', txt);
+    input.value = '';
+  });
+
+  document.querySelectorAll('[data-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      problemFilter = btn.dataset.filter;
+      renderContent();
+    });
+  });
+
+  document.querySelectorAll('[data-pid][data-code]').forEach((btn) => {
+    btn.addEventListener('click', () => setProblemStatus(btn.dataset.pid, btn.dataset.code));
+  });
+
+  document.querySelectorAll('[data-toggle-ans]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.toggleAns;
+      if (revealedIds.has(id)) revealedIds.delete(id);
+      else revealedIds.add(id);
+      renderContent();
+    });
+  });
+
+  document.querySelectorAll('[data-use-cert]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeCertId = btn.dataset.useCert;
+      persist();
+      renderAll();
+    });
+  });
+
+  el('addCertForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = el('newCertName').value.trim();
+    const examDate = el('newCertDate').value;
+    if (!name) return;
+    const cert = { id: uid('cert'), name, examDate, hasEssay: true };
+    state.certifications.push(cert);
+    state.activeCertId = cert.id;
+    persist();
+    showToast(`${name} 등록 완료!`);
+    renderAll();
+  });
+}
+
+// ---------- AI Drawer ----------
+function openAiDrawer() {
+  el('aiBackdrop').classList.remove('hidden');
+  el('aiDrawer').classList.remove('hidden');
+  const box = el('aiMessages');
+  if (!box.children.length) {
+    appendAiMsg('ai', '안녕하세요! 옆에 대기 중인 AI 선생님입니다.\n공부하다 "왜 그러지?" 싶은 게 있으면 언제든 물어보세요.');
+  }
+}
+
+function closeAiDrawer() {
+  el('aiBackdrop').classList.add('hidden');
+  el('aiDrawer').classList.add('hidden');
+}
+
+function appendAiMsg(role, text) {
+  const div = document.createElement('div');
+  div.className = `msg ${role}`;
+  div.textContent = text;
+  el('aiMessages').appendChild(div);
+  el('aiMessages').scrollTop = el('aiMessages').scrollHeight;
+}
+
+el('openAiBtnSide').addEventListener('click', openAiDrawer);
+el('openAiBtnMobile').addEventListener('click', openAiDrawer);
+el('closeAiBtn').addEventListener('click', closeAiDrawer);
+el('aiBackdrop').addEventListener('click', closeAiDrawer);
+
+el('aiForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = el('aiInput');
+  const q = input.value.trim();
+  if (!q) return;
+  input.value = '';
+  appendAiMsg('user', q);
+  const reply = await askTeacher(q, { certName: getActiveCert().name });
+  appendAiMsg('ai', reply);
+});
+
+el('miniBarReturn').addEventListener('click', () => switchTab('study'));
+el('miniBarStop').addEventListener('click', stopStudySession);
+el('miniBarMemo').addEventListener('click', () => {
+  const txt = prompt('빠른 메모 / "왜 그러지?" 질문을 남겨보세요:');
+  if (txt && txt.trim()) {
+    addSessionEvent('memo', txt.trim());
+    showToast('세션 타임라인에 메모 저장됨');
+  }
+});
+
+function renderAll() {
+  renderNav();
+  updateMiniBar();
+  renderContent();
+}
+
+// Register PWA Service Worker
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
+
+renderAll();
