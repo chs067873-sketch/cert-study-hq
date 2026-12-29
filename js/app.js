@@ -9,7 +9,15 @@ import {
   formatMinutes,
   uid
 } from './store.js';
-import { askTeacher, summarizeSessionEvents, getAiConfig, saveAiConfig } from './ai-adapter.js';
+import {
+  askTeacher,
+  summarizeSessionEvents,
+  gradeEssayWithAi,
+  extractProblemFromPhoto,
+  analyzeAudioWithAi,
+  getAiConfig,
+  saveAiConfig
+} from './ai-adapter.js';
 
 const TABS = [
   { id: 'home', label: '홈', icon: '🏠' },
@@ -29,6 +37,8 @@ let revealedKwIds = new Set();
 let selectedChoices = {};   // { [problemId]: choiceText }
 let essayDrafts = {};       // { [problemId]: userText }
 let checkedResults = {};    // { [problemId]: { isCorrect?, matched?, missed? } }
+let aiGrades = {};          // { [problemId]: text }
+let mediaBlobs = {};        // { [eventId]: Blob | File } (메모리 내 AI 분석용)
 
 // 실시간 공부하기 세션 상태 (다른 탭으로 이동해도 유지됨)
 let activeSession = null;
@@ -226,14 +236,16 @@ async function stopStudySession() {
 
 function addSessionEvent(type, text, meta = {}) {
   if (!activeSession) startStudySession('book');
+  const id = uid('ev');
   activeSession.events.unshift({
-    id: uid('ev'),
+    id,
     type,
     at: Date.now(),
     text,
     meta
   });
   renderAll();
+  return id;
 }
 
 async function toggleRecording() {
@@ -256,7 +268,8 @@ async function toggleRecording() {
       const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
       const sizeKb = Math.round(blob.size / 1024);
       const audioUrl = URL.createObjectURL(blob);
-      addSessionEvent('audio', `셀프 녹음 저장 (${sizeKb} KB)`, { audioUrl });
+      const evId = addSessionEvent('audio', `셀프 녹음 저장 (${sizeKb} KB)`, { audioUrl });
+      mediaBlobs[evId] = blob;
       stream.getTracks().forEach((tr) => tr.stop());
     };
     mediaRecorder.start();
@@ -308,9 +321,13 @@ function renderHome() {
   const problems = state.problems.filter((p) => p.certId === cert.id);
   const due = problems.filter((p) => p.nextReviewAt <= Date.now());
   const vCount = problems.filter((p) => p.status === 'V').length;
+  const needReviewCount = problems.filter((p) => ['V', '/', '△'].includes(p.status)).length;
+  const understoodCount = problems.filter((p) => ['□', 'O'].includes(p.status)).length;
+  const masteryPct = problems.length ? Math.round((understoodCount / problems.length) * 100) : 0;
   const dday = cert.examDate
     ? Math.ceil((new Date(cert.examDate).getTime() - Date.now()) / 86400000)
     : null;
+  const dailyPace = dday && dday > 0 ? Math.max(1, Math.ceil(needReviewCount / dday)) : needReviewCount;
 
   const certSessions = state.sessions.filter((s) => s.certId === cert.id);
   const byDevice = {};
@@ -365,16 +382,17 @@ function renderHome() {
 
     <div class="grid-3">
       <div class="card">
-        <div class="card-muted">아예 모름 (V)</div>
-        <div class="stat-big" style="color:var(--danger)">${vCount}</div>
+        <div class="card-muted">이해도 (□ + O)</div>
+        <div class="stat-big" style="color:var(--ok)">${masteryPct}%</div>
+        <div class="bar-track" style="margin-top:8px;"><div class="bar-fill" style="width:${masteryPct}%"></div></div>
+      </div>
+      <div class="card">
+        <div class="card-muted">아예 모름 (V) / D-day 페이싱</div>
+        <div class="stat-big" style="color:var(--danger)">${vCount} <span style="font-size:13px;font-weight:600;color:var(--muted)">하루 ${dailyPace}개 권장</span></div>
       </div>
       <div class="card">
         <div class="card-muted">총 실공부시간</div>
         <div class="stat-big" style="color:var(--accent)">${formatMinutes(totalSec)}</div>
-      </div>
-      <div class="card">
-        <div class="card-muted">"왜 그러지?" 노트</div>
-        <div class="stat-big" style="color:var(--accent-2)">${state.notes.filter((n) => n.certId === cert.id && n.type === 'why').length}</div>
       </div>
     </div>
 
@@ -409,9 +427,17 @@ function renderStudy() {
         const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         return `
           <div class="tl-item" style="flex-direction:column;gap:6px;">
-            <div style="display:flex;gap:10px;">
-              <span class="tl-time">${hm}</span>
-              <span>${icon} ${escapeHtml(ev.text)}</span>
+            <div style="display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap;">
+              <div style="display:flex;gap:10px;align-items:center;">
+                <span class="tl-time">${hm}</span>
+                <span>${icon} ${escapeHtml(ev.text)}</span>
+              </div>
+              ${ev.type === 'audio' && mediaBlobs[ev.id]
+                ? `<button class="chip-btn accent" data-analyze-audio="${ev.id}" type="button">✦ AI 요약·질문 포착</button>`
+                : ''}
+              ${ev.type === 'photo' && mediaBlobs[ev.id]
+                ? `<button class="chip-btn accent" data-extract-photo="${ev.id}" type="button">✦ AI 문제 추출</button>`
+                : ''}
             </div>
             ${ev.meta?.audioUrl ? `<audio controls src="${ev.meta.audioUrl}" style="width:100%;height:34px;"></audio>` : ''}
           </div>`;
@@ -632,9 +658,13 @@ function renderProblems() {
           ${result
             ? `<button class="btn" data-reset-pid="${p.id}" type="button">다시 풀기</button>`
             : `<button class="btn primary" data-check-pid="${p.id}" type="button">답 확인</button>`}
+          ${p.type === 'essay'
+            ? `<button class="chip-btn accent" data-ai-grade="${p.id}" type="button">✦ AI 정밀 채점</button>`
+            : ''}
           <button class="chip-btn" data-toggle-ans="${p.id}" type="button">${revealed ? '해설 접기' : '해설 보기'}</button>
           ${resultBadgeHtml}
         </div>
+        ${aiGrades[p.id] ? `<div class="problem-answer" style="white-space:pre-wrap;line-height:1.5;border-color:rgba(56,189,248,0.45);">${escapeHtml(aiGrades[p.id])}</div>` : ''}
         <div class="kw-list">${kwHtml}</div>
         <div class="symbol-strip" aria-label="원클릭 상태 표시">${strip}</div>
         ${revealed ? `
@@ -841,9 +871,106 @@ function bindViewEvents() {
   el('photoInput')?.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    addSessionEvent('photo', `문제/교재 사진 등록: ${file.name}`);
-    showToast('사진이 세션 타임라인에 기록됐어요.');
+    const evId = addSessionEvent('photo', `문제/교재 사진 등록: ${file.name}`);
+    mediaBlobs[evId] = file;
+    showToast('사진 기록 완료! [✦ AI 문제 추출]로 자동 등록하세요.');
     e.target.value = '';
+  });
+
+  document.querySelectorAll('[data-extract-photo]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const evId = btn.dataset.extractPhoto;
+      const file = mediaBlobs[evId];
+      if (!file) return;
+      btn.disabled = true;
+      btn.textContent = '추출 중…';
+      try {
+        const cert = getActiveCert();
+        const certClusters = state.clusters.filter((c) => c.certId === cert.id);
+        const extracted = await extractProblemFromPhoto(file, cert.name, certClusters.map((c) => c.title));
+        let clusterId = '';
+        if (extracted.clusterTitle) {
+          let existing = certClusters.find((c) => c.title === extracted.clusterTitle);
+          if (!existing) {
+            existing = { id: uid('cl'), certId: cert.id, title: extracted.clusterTitle, summary: '' };
+            state.clusters.push(existing);
+          }
+          clusterId = existing.id;
+        }
+        state.problems.unshift({
+          id: uid('p'),
+          certId: cert.id,
+          type: extracted.type === 'mcq' ? 'mcq' : 'essay',
+          clusterId,
+          question: extracted.question,
+          choices: Array.isArray(extracted.choices) ? extracted.choices : [],
+          answer: extracted.answer || '',
+          keywords: Array.isArray(extracted.keywords) ? extracted.keywords : [],
+          explanation: extracted.explanation || '',
+          status: 'V',
+          history: [{ status: 'V', at: Date.now() }],
+          nextReviewAt: getNextReviewAt('V')
+        });
+        persist();
+        showToast('사진에서 문제를 자동 등록했어요! (문제·유형 탭 확인)');
+        renderAll();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = '✦ AI 문제 추출';
+        if (err.message === 'NO_API_KEY') {
+          showToast('[자격증 · 설정] 탭에 Gemini API 키를 먼저 입력하세요.');
+        } else {
+          showToast(`추출 실패: ${err.message}`);
+        }
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-analyze-audio]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const evId = btn.dataset.analyzeAudio;
+      const blob = mediaBlobs[evId];
+      if (!blob) return;
+      btn.disabled = true;
+      btn.textContent = '분석 중…';
+      try {
+        const cert = getActiveCert();
+        const result = await analyzeAudioWithAi(blob, cert.name);
+        if (result.summaryTitle || result.summaryBody) {
+          state.notes.unshift({
+            id: uid('n'),
+            certId: cert.id,
+            type: 'summary',
+            title: result.summaryTitle || `${cert.name} 녹음 요약`,
+            body: result.summaryBody || '',
+            answer: '',
+            createdAt: Date.now()
+          });
+        }
+        (result.whyNotes || []).forEach((w) => {
+          state.notes.unshift({
+            id: uid('n'),
+            certId: cert.id,
+            type: 'why',
+            title: w.title,
+            body: '셀프 녹음 AI 자동 포착됨',
+            answer: w.answer || '',
+            createdAt: Date.now()
+          });
+        });
+        persist();
+        showToast(`녹음 분석 완료! 요약 & 궁금증 ${(result.whyNotes || []).length}건 저장`);
+        renderAll();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = '✦ AI 요약·질문 포착';
+        if (err.message === 'NO_API_KEY') {
+          showToast('[자격증 · 설정] 탭에 Gemini API 키를 먼저 입력하세요.');
+        } else {
+          showToast(`분석 실패: ${err.message}`);
+        }
+      }
+    });
   });
 
   el('memoForm')?.addEventListener('submit', (e) => {
@@ -980,7 +1107,22 @@ function bindViewEvents() {
       const pid = btn.dataset.resetPid;
       delete checkedResults[pid];
       delete selectedChoices[pid];
+      delete aiGrades[pid];
       revealedIds.delete(pid);
+      renderContent();
+    });
+  });
+
+  document.querySelectorAll('[data-ai-grade]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pid = btn.dataset.aiGrade;
+      const hit = findProblemById(pid);
+      if (!hit) return;
+      const draft = essayDrafts[pid] || '';
+      btn.disabled = true;
+      btn.textContent = '채점 중…';
+      aiGrades[pid] = await gradeEssayWithAi(hit.problem, draft, getActiveCert().name);
+      revealedIds.add(pid);
       renderContent();
     });
   });
